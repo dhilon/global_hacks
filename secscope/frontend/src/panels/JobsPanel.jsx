@@ -11,8 +11,8 @@ export default function JobsPanel({ setFocusJob }) {
   return (
     <div>
       <h2 className="pt">Jobs</h2>
-      <p className="ptsub">Every long-lived process the app launched (hydra, collector, listener,
-        ngrok). Click a row to focus the live console on it.</p>
+      <p className="ptsub">Every long-lived process the app launched (hydra, collector, ngrok).
+        Click a row to focus the live console on it.</p>
       <div className="card">
         <table className="tbl">
           <thead><tr><th>#</th><th>kind</th><th>target</th><th>pid</th><th>status</th><th>started</th><th>ended</th><th></th></tr></thead>

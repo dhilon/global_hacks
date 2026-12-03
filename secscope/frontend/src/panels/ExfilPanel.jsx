@@ -64,7 +64,7 @@ function Ngrok() {
   const start = async () => { setBusy(true); try { setRes(await api('/exfil/ngrok/start', { port: Number(port) })) } finally { setBusy(false) } }
   const stop = async () => { await api('/exfil/ngrok/stop', {}); setRes(null) }
   return (
-    <Card title="ngrok tunnel" sub="ngrok.sh — expose a local collector/listener to the internet">
+    <Card title="ngrok tunnel" sub="ngrok.sh — expose the local collector to the internet">
       <div className="warnbox">A tunnel makes a port on this machine reachable from anywhere. Use only for authorized lab exercises.</div>
       <Field label="Local port"><input className="in" type="number" value={port} onChange={(e) => setPort(e.target.value)} /></Field>
       <div className="row">
@@ -92,7 +92,7 @@ function Payload() {
   const [out, setOut] = useState(null)
   const build = async () => { setOut(await api('/exfil/payload', { collector_url: v.collector_url || undefined, kind: v.kind })) }
   return (
-    <Card title="XSS payload builder" sub="collector.py / listener.py cookie-exfil snippet">
+    <Card title="XSS payload builder" sub="collector.py cookie-exfil snippet">
       <div className="grid2">
         <Field label="Collector URL (blank = localhost:8000)"><input className="in" value={v.collector_url} onChange={(e) => setV({ ...v, collector_url: e.target.value })} placeholder="https://xxxx.ngrok.app" /></Field>
         <Field label="Technique"><select className="in" value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value })}>
@@ -109,11 +109,10 @@ export default function ExfilPanel({ setFocusJob }) {
   return (
     <div>
       <h2 className="pt">Exfil Lab</h2>
-      <p className="ptsub">Run the XSS exfil collector and cookie listener (app-managed or launchd
-        always-on), expose them with ngrok, watch loot.log live, and build payloads.</p>
+      <p className="ptsub">Run the XSS exfil collector (app-managed or launchd always-on), expose it
+        with ngrok, watch loot.log live, and build payloads.</p>
       <div className="grid2">
         <ServiceCard svc="collector" title="XSS exfil collector" desc="collector.py :8000 — logs hits to loot.log, returns a 1×1 gif" setFocusJob={setFocusJob} />
-        <ServiceCard svc="listener" title="Cookie listener" desc="listener.py :8080 — prints captured cookies" setFocusJob={setFocusJob} />
       </div>
       <Ngrok />
       <Loot />

@@ -156,6 +156,77 @@ scan; Jobs shows and stops a running job.
 (Phase 1 gates everything; 2 and 3 are independent; 4 gates 5 and 6; frontend last.)
 
 ## Post-build amendments (keep this updated as scope changes)
+- **2026-12-03 — Fix blank Algorithm box (derive -m/-a from the command).** The result endpoint now
+  parses `-m`/`-a` from the stored hashcat argv (`_flag_from_cmd`) instead of relying on job meta, so
+  jobs created before the meta field (or reattached-to) report their algorithm correctly (e.g. a
+  `$6$` job → sha512crypt, -m 1800). Frontend also hides the Algorithm box when the mode is blank.
+  Touched: `backend/routes_crack.py`, `panels/HashPanel.jsx`.
+- **2026-12-03 — Tabs show the most recent job (even finished) + trimmed History.** Added
+  `jobs.latest_of(kind)` and `GET /api/jobs/latest/<kind>` (most recent job of a kind, any status,
+  with command_str). Hash and Credential tabs now reattach to the latest job on mount instead of
+  only a running one, so finished results persist across tab switches/reloads; CredPanel also polls
+  `/cred/hydra/result/<id>` and shows a "Found credentials" box. History tab now shows only Scans —
+  removed the Tool runs and Jobs tables (backend `/api/history` still returns them). Touched:
+  `backend/jobs.py`, `backend/routes_jobs.py`, `panels/HashPanel.jsx`, `panels/CredPanel.jsx`,
+  `panels/HistoryPanel.jsx`.
+- **2026-12-03 — Hash Lab rules default is now "none".** Changed the hashcat runner's Rules
+  dropdown default from `carol` to `none` (`src/panels/HashPanel.jsx`).
+- **2026-12-03 — Hash Lab shows algorithm info with results.** Added `HASHCAT_MODES` +
+  `algorithm_info(mode)` in `routes_crack.py`; the run response and `result` endpoint now return
+  `{algorithm: {hashcat_mode, name, description}, attack_mode}` (hash type stored in job meta). The
+  Hash tab renders an "Algorithm" box (name, `-m` mode, one-line description, attack mode) above the
+  Cracked box, and the Cracked box now distinguishes "cracking…" vs "not cracked (exhausted)".
+  Touched: `backend/routes_crack.py`, `panels/HashPanel.jsx`.
+- **2026-12-03 — One job per kind + tabs reattach to the ongoing job.** Backend now enforces a
+  single running job per kind: `jobs.running_of(kind)` (find_running + derived `command_str`); the
+  hydra `run`/`resume` and hashcat `run` routes return `{already_running, job_id, command_str}` (200)
+  instead of starting a second. New `GET /api/jobs/current/<kind>`. Frontend: Hash and Credential
+  tabs query their kind on mount and reattach to the in-progress job (showing command + live
+  status/results), and disable Run/Resume while one runs (Stop shown instead). Collector/ngrok
+  already single-instanced. Touched: `backend/jobs.py`, `backend/routes_jobs.py`,
+  `backend/routes_cred.py`, `backend/routes_crack.py`, `panels/HashPanel.jsx`, `panels/CredPanel.jsx`.
+- **2026-12-03 — Hash Lab simplified to the cracker only.** Removed the sample-hash dropdown and the
+  "Identify hash" + "Password strength" Runner cards. The tab is now solely the live hashcat runner,
+  driven by the pasted hash (Run errors if the box is empty). `toolkit.hash_identify`/`password_check`
+  and their `/api/hash/identify`+`/api/password/check` endpoints remain available (just no longer in
+  the UI). Touched: `panels/HashPanel.jsx`.
+- **2026-12-03 — Hash Lab: removed the hash-file upload option.** The hashcat runner's hash target
+  is now just the paste-hash textarea (precedence) or the sample dropdown; the "Upload hash file"
+  control and its state were removed from the UI (backend still accepts `hashfile` for API use).
+  Touched: `panels/HashPanel.jsx`.
+- **2026-12-03 — Hash Lab: paste-a-hash input.** The hashcat runner now accepts a typed
+  `hash_text` (textarea, one per line); the backend writes it to `data/hashes/typed_<sha>.hash`
+  behind the scenes and cracks that file. Precedence: typed hash → uploaded file → named sample
+  (sample/upload disable while text is present). Verified: pasting carol's `$6$…` cracks to
+  `c0mputer!`. Touched: `backend/routes_crack.py`, `panels/HashPanel.jsx`.
+- **2026-12-03 — Hash Lab: live hashcat runs (replaced the static reference box).** Added a real,
+  job-managed hashcat runner in the Hash/Password Lab. New `backend/routes_crack.py` with
+  `GET /api/crack/samples`, `POST /api/crack/hashcat/run` (sample or uploaded hash file; attack mode
+  0 wordlist / 3 mask; `-m` hash-type default 1800; wordlist default common_passwords.txt; rules
+  = none / class carol.rule / uploaded; `--potfile-disable`, `-o` outfile), and
+  `GET /api/crack/hashcat/result/<job_id>` (reads cracked hash:plain from the outfile). Output
+  streams to the console (level=hashcat); the panel auto-polls results. Registered in `app.py`.
+  Verified end-to-end: `-a 0 -m 1800 carol.txt common_passwords.txt -r carol.rule` cracks carol.
+  (This fulfills the originally-planned `/api/crack/hashcat` from SPEC §6.) Touched:
+  `backend/routes_crack.py`, `backend/app.py`, `panels/HashPanel.jsx`.
+- **2026-12-03 — Default username list + removed Build command button.** Credential Lab now
+  defaults hydra's `-L` to `~/Downloads/top-usernames-shortlist.txt` (new `config.COMMON_USERNAMES`,
+  env-overridable) when no single username and no uploaded list are given — mirroring the password
+  default; a single `-l` username still wins. Removed the "Build command" button (and the now-unused
+  `plan` state); the actual command is shown after Run via the job's `command_str`. The
+  `/api/cred/hydra/plan` endpoint stays for API use. Touched: `backend/config.py`,
+  `backend/routes_cred.py`, `panels/CredPanel.jsx`.
+- **2026-12-03 — Crypto/Hash Lab result formatting.** Replaced the raw JSON `<pre>` output
+  (`Out` in `src/ui.jsx`, used by the `Runner`) with labeled result boxes: each key renders as a
+  titled card with its value in a mono box and a per-field **copy** button; nested objects/arrays
+  render recursively. Added `.resbox*`/`.copybtn` styles. Benefits Crypto Lab and Hash/Password Lab.
+  Touched: `src/ui.jsx`, `src/styles.css`.
+- **2026-12-03 — Removed the cookie listener from the app.** Dropped `listener.py` integration
+  from SecScope (the class file itself is untouched). Removed the Exfil Lab listener ServiceCard and
+  `listener` from the backend service maps (`routes_exfil.SCRIPTS/PORTS`, `services.SERVICES`) and
+  `config.py` (`LISTENER_SCRIPT/PORT`); `/api/exfil/listener/*` now 404s. Collector + ngrok +
+  payload builder + loot viewer unchanged. Touched: `panels/ExfilPanel.jsx`, `panels/JobsPanel.jsx`,
+  `styles.css`, `backend/routes_exfil.py`, `backend/services.py`, `backend/config.py` (+ comments).
 - **2026-12-03 — Credential Lab service dropdown.** Replaced the free-text Service field with a
   dropdown of all 61 services the installed hydra supports (from `hydra` usage output, with the
   `[s]`/`{get|post|head}`/`-form` notations expanded into concrete tokens), `ssh` default. All

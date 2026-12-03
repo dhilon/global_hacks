@@ -54,13 +54,15 @@ import routes_toolkit        # noqa: E402  crypto / hash / password
 import routes_scanner        # noqa: E402  website scan + history
 import routes_jobs           # noqa: E402  process manager
 import routes_cred           # noqa: E402  hydra
-import routes_exfil          # noqa: E402  collector / listener / ngrok / payload
+import routes_crack          # noqa: E402  hashcat
+import routes_exfil          # noqa: E402  collector / ngrok / payload
 import routes_recon          # noqa: E402  pcap
 
 routes_toolkit.register(app)
 routes_scanner.register(app)
 routes_jobs.register(app)
 routes_cred.register(app)
+routes_crack.register(app)
 routes_exfil.register(app)
 routes_recon.register(app)
 

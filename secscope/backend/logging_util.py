@@ -10,7 +10,7 @@ import db
 
 _file_lock = threading.Lock()
 
-LEVELS = ("debug", "info", "warn", "error", "hydra", "collector", "listener", "ngrok", "hashcat")
+LEVELS = ("debug", "info", "warn", "error", "hydra", "collector", "ngrok", "hashcat")
 
 
 def log(level, message, *, scan_id=None, tool_run_id=None, job_id=None):

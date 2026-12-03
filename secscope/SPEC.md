@@ -34,10 +34,10 @@ React (Vite) SPA  ──HTTP/JSON──>  Flask API  ──>  SQLite DB (past ha
                                        ├── jobs.py         (process/job manager: Popen + threads)
                                        └── services.py     (launchd LaunchAgent control)
                                               │
-                   long-lived procs ◄─────────┴──► hashcat / hydra / collector.py / listener.py
+                   long-lived procs ◄─────────┴──► hashcat / hydra / collector.py
 ```
 
-Long-lived tools (hydra, collector, listener) never run inside a request. A **job/process
+Long-lived tools (hydra, collector, ngrok) never run inside a request. A **job/process
 manager** (`jobs.py`) owns them via `subprocess.Popen`, tracks each in a `jobs` table (with PID),
 and a per-job reader thread pumps stdout/stderr lines into the `logs` table so the UI streams
 them. The manager survives individual requests; on Flask restart it re-adopts jobs whose PID is
@@ -69,7 +69,6 @@ Flask and reboots.
 | `hashcat_attacks.sh` + `alice/bob/carol.txt` + `common_passwords.txt` + `carol.rule` | Hash/Password Lab → run hashcat `-m 1800` against sample hashes (mask / wordlist / wordlist+rule) | real `hashcat`, gated |
 | `hydra_brute_force.sh` + `hydra.restore` | Credential Lab → command builder **and live execution** via job manager (start / stream / stop / resume `-R`); the Run action asserts authorization | real `hydra`, live + gated |
 | `collector.py` + `loot.log` | Exfil Lab → always-on collector (launchd-supervised) + start/stop, live loot.log, XSS payload builder | real script, always-on option |
-| `listener.py` | Exfil Lab → always-on cookie-capture listener (launchd-supervised) + start/stop | real script, always-on option |
 | `ngrok.sh` | Exfil Lab → start/stop public tunnel as a managed job; shows public URL | real `ngrok`, job-managed |
 | `pageDOM.sh` | Exfil Lab → tail/grep loot.log viewer | reimpl. |
 | `ssh_capture.pcap` + uploaded captures | Recon Lab → upload .pcap/.pcapng, summary, conversation list, and Follow-Stream (reassembled raw bytes, ASCII + per-direction hexdump) | parsed read-only |
@@ -113,7 +112,7 @@ Output: overall letter grade + score, grouped findings, raw request/response log
 - **findings** — `id, scan_id, severity, category, title, detail, evidence, tool_ref`
 - **tool_runs** — `id, created_at, tool, input_json, output_json, status, duration_ms`
   (one row per Crypto/Hash/Credential/Exfil lab action)
-- **jobs** — `id, created_at, ended_at, kind (hydra|collector|listener|ngrok|hashcat),
+- **jobs** — `id, created_at, ended_at, kind (hydra|collector|ngrok|hashcat),
   pid, status (running|stopped|exited|failed), supervised (app|launchd), target,
   cmd_json, meta_json` (e.g. ngrok public URL, hydra restore path, found creds)
 - **logs** — `id, created_at, scan_id (nullable), tool_run_id (nullable), job_id (nullable),
@@ -145,7 +144,6 @@ report / output and its logs.
   - `GET  /api/jobs/<id>/logs?since=` → that job's streamed output
 - **Exfil / always-on services:**
   - `POST /api/exfil/collector/start|stop` `{supervised: app|launchd}` → run collector.py
-  - `POST /api/exfil/listener/start|stop` `{supervised}` → run listener.py
   - `POST /api/exfil/ngrok/start|stop` `{port}` → tunnel job; returns public URL from ngrok API
   - `GET  /api/exfil/loot?since=` → tail loot.log live (replaces pageDOM.sh)
   - `GET/POST /api/exfil/payload` → build XSS/cookie-exfil payload pointing at the collector URL
@@ -169,7 +167,7 @@ output line to `logs` (tagged `job_id`). `stop(id)` sends `SIGTERM` then `SIGKIL
 re-adopts it (resumes log tailing) or marks it `exited`. This is what makes hydra "live" and lets
 the collector keep running across Flask restarts.
 
-**launchd supervision (`services.py`), macOS "always-on".** For collector/listener with
+**launchd supervision (`services.py`), macOS "always-on".** For the collector with
 `supervised:"launchd"`, the app renders a LaunchAgent plist to
 `~/Library/LaunchAgents/edu.csci3403.<svc>.plist` (ProgramArguments = venv python + the CSCI_3403
 script; `KeepAlive=true`, `RunAtLoad=true`, stdout/stderr → `data/<svc>.log`) and controls it with
@@ -182,7 +180,7 @@ lighter mode (job-manager child, supervisor thread restarts on exit, dies if the
 to read and display the public URL, which the payload builder then embeds.
 
 **Safety.** hydra `run` and any launchd install carry an authorization assertion in the request
-body (set when the user performs that explicit action); the server refuses otherwise and logs it. Listeners bind `0.0.0.0`
+body (set when the user performs that explicit action); the server refuses otherwise and logs it.. The collector binds `0.0.0.0`
 (as the class scripts do) only to be reachable via ngrok; the UI warns when a service is exposed.
 
 ## 7. Frontend layout (React)
@@ -193,7 +191,7 @@ body (set when the user performs that explicit action); the server refuses other
   service **Install** is the authorization assertion for those actions.
 - **Tabs:** Scanner · Crypto Lab · Hash/Password Lab · Credential Lab · Exfil Lab · Recon · Jobs · History.
 - **Credential Lab tab:** hydra command builder, Run/Stop/Resume buttons, live per-job output.
-- **Exfil Lab tab:** collector/listener service cards (launchd state + Install/Start/Stop), ngrok
+- **Exfil Lab tab:** collector service card (launchd state + Install/Start/Stop), ngrok
   tunnel with public URL, live loot.log viewer, XSS payload builder.
 - **Jobs tab:** every running/past process with status, PID, uptime, stop button, log drill-down.
 - **Scanner tab:** grade dial, findings grouped by severity (expandable, each with a

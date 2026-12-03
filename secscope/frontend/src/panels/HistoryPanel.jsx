@@ -15,8 +15,8 @@ export default function HistoryPanel({ setFocusScan }) {
   return (
     <div>
       <h2 className="pt">History — past hacks</h2>
-      <p className="ptsub">Every scan, tool run and job is persisted in SQLite. Click a scan to reload
-        its full report and stream its saved logs in the console.</p>
+      <p className="ptsub">Every scan is persisted in SQLite. Click a scan to reload its full report
+        and stream its saved logs in the console.</p>
 
       <div className="card">
         <h3>Scans</h3>
@@ -52,33 +52,6 @@ export default function HistoryPanel({ setFocusScan }) {
           ))}
         </div>
       )}
-
-      <div className="grid2">
-        <div className="card">
-          <h3>Tool runs</h3>
-          <table className="tbl">
-            <thead><tr><th>#</th><th>tool</th><th>status</th><th>ms</th></tr></thead>
-            <tbody>
-              {data.tool_runs.slice(0, 25).map((t) => (
-                <tr key={t.id}><td>{t.id}</td><td className="mono">{t.tool}</td>
-                  <td><span className={`pill ${t.status}`}>{t.status}</span></td><td>{t.duration_ms ?? '—'}</td></tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="card">
-          <h3>Jobs</h3>
-          <table className="tbl">
-            <thead><tr><th>#</th><th>kind</th><th>target</th><th>status</th></tr></thead>
-            <tbody>
-              {data.jobs.slice(0, 25).map((j) => (
-                <tr key={j.id}><td>{j.id}</td><td className="mono">{j.kind}</td>
-                  <td className="mono">{j.target || '—'}</td><td><span className={`pill ${j.status}`}>{j.status}</span></td></tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   )
 }

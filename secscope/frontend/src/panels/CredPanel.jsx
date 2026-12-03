@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
 import { api, apiUpload } from '../api'
 import { Card, Field } from '../ui'
 
@@ -22,11 +22,35 @@ const HYDRA_SERVICES = [
 export default function CredPanel({ nav, setFocusJob }) {
   const [v, setV] = useState({ target: '', service: 'ssh', username: '', password: '', userlist: '', passlist: '', tasks: '' })
   const [lists, setLists] = useState({ userlist: null, passlist: null })  // {name, lines} per uploaded list
-  const [plan, setPlan] = useState(null)
   const [job, setJob] = useState(null)
+  const [jobStatus, setJobStatus] = useState(null)
+  const [found, setFound] = useState(null)
   const [err, setErr] = useState(null)
   const fileRefs = { userlist: useRef(null), passlist: useRef(null) }
   const set = (k) => (e) => setV((s) => ({ ...s, [k]: e.target.value }))
+
+  // Show the most recent hydra job (running or finished) when the tab loads.
+  useEffect(() => {
+    api('/jobs/latest/hydra').then((d) => {
+      if (d.job) { setJob({ job_id: d.job.id, command_str: d.job.command_str }); setFocusJob(d.job.id) }
+    }).catch(() => {})
+  }, [setFocusJob])
+
+  // Poll the attached job's status + any cracked credentials.
+  useEffect(() => {
+    if (!job) return
+    let dead = false
+    const tick = () => api(`/cred/hydra/result/${job.job_id}`).then((d) => {
+      if (dead) return
+      setJobStatus(d.job?.status)
+      setFound(d.found || [])
+    }).catch(() => {})
+    tick()
+    const id = setInterval(tick, 2500)
+    return () => { dead = true; clearInterval(id) }
+  }, [job])
+
+  const running = !!job && (jobStatus ? jobStatus === 'running' : true)
 
   const onUploadList = (key) => async (e) => {
     const file = e.target.files?.[0]
@@ -54,14 +78,9 @@ export default function CredPanel({ nav, setFocusJob }) {
     return b
   }
 
-  const doPlan = async () => {
-    setErr(null)
-    try { setPlan((await api('/cred/hydra/plan', body())).command_str) }
-    catch (e) { setErr(e.message) }
-  }
   // Clicking Run/Resume is the authorization assertion (no separate checkbox).
   const doRun = async () => {
-    setErr(null); setJob(null)
+    setErr(null); setJob(null); setJobStatus(null); setFound(null)
     try {
       const res = await api('/cred/hydra/run', { ...body(), authorized: true })
       setJob(res); setFocusJob(res.job_id)
@@ -69,7 +88,7 @@ export default function CredPanel({ nav, setFocusJob }) {
   }
   const doStop = async () => { if (job) await api(`/jobs/${job.job_id}/stop`, {}) }
   const doResume = async () => {
-    setErr(null)
+    setErr(null); setJobStatus(null); setFound(null)
     try {
       const res = await api('/cred/hydra/resume', { authorized: true })
       setJob(res); setFocusJob(res.job_id)
@@ -95,7 +114,7 @@ export default function CredPanel({ nav, setFocusJob }) {
           </Field>
           <Field label="Username (single, -l)"><input className="in" value={v.username} onChange={set('username')} placeholder="root  (leave blank to use a list)" /></Field>
           <Field label="Password (single, -p, optional)"><input className="in" value={v.password} onChange={set('password')} /></Field>
-          <Field label="Username list (upload, -L — used when single username is blank)">
+          <Field label="Username list">
             <div className="row">
               <label className="btn" style={{ cursor: 'pointer' }}>
                 Upload .txt
@@ -103,11 +122,11 @@ export default function CredPanel({ nav, setFocusJob }) {
               </label>
               {lists.userlist
                 ? <span className="pill running">{lists.userlist.name} · ~{lists.userlist.lines} entries</span>
-                : <span className="muted" style={{ fontSize: 12 }}>none — single username used</span>}
+                : <span className="muted" style={{ fontSize: 12 }}>none uploaded — using top-usernames-shortlist.txt (unless a single username is set)</span>}
               {lists.userlist && <button className="linkbtn" onClick={clearList('userlist')}>clear</button>}
             </div>
           </Field>
-          <Field label="Password list (upload, -P — default: class common_passwords.txt)">
+          <Field label="Password list">
             <div className="row">
               <label className="btn" style={{ cursor: 'pointer' }}>
                 Upload .txt
@@ -122,17 +141,31 @@ export default function CredPanel({ nav, setFocusJob }) {
           <Field label="Parallel tasks -t (optional)"><input className="in" type="number" value={v.tasks} onChange={set('tasks')} /></Field>
         </div>
         <div className="row">
-          <button className="btn" onClick={doPlan}>Build command</button>
-          <button className="btn primary" onClick={doRun}>Run (live)</button>
-          <button className="btn" onClick={doResume} title="hydra -R from hydra.restore">Resume</button>
-          {job && <button className="btn danger" onClick={doStop}>Stop</button>}
+          <button className="btn primary" onClick={doRun} disabled={running}>Run (live)</button>
+          <button className="btn" onClick={doResume} disabled={running} title="hydra -R from hydra.restore">Resume</button>
+          {running && <button className="btn danger" onClick={doStop}>Stop</button>}
         </div>
+        {running && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>A hydra job is already running — stop it to start a new one.</div>}
         {err && <div className="out" style={{ color: 'var(--err)' }}>{err}</div>}
-        {plan && <pre className="out">{plan}</pre>}
-        {job && <div className="muted mono" style={{ marginTop: 8, fontSize: 12 }}>
-          launched job #{job.job_id} → see Jobs tab or the live console.
-          <button className="linkbtn" style={{ marginLeft: 8 }} onClick={() => nav('jobs', { jobId: job.job_id })}>Open in Jobs →</button>
-        </div>}
+        {job && <>
+          {job.command_str && <pre className="out">{job.command_str}</pre>}
+          <div className="muted mono" style={{ marginTop: 8, fontSize: 12 }}>
+            job #{job.job_id} · status {jobStatus || 'running'} → see Jobs tab or the live console.
+            <button className="linkbtn" style={{ marginLeft: 8 }} onClick={() => nav('jobs', { jobId: job.job_id })}>Open in Jobs →</button>
+          </div>
+          {found && (
+            <div className="resboxes">
+              <div className="resbox">
+                <div className="resbox-head"><span className="resbox-label">Found credentials ({found.length})</span></div>
+                <div className="resbox-val mono">
+                  {found.length === 0
+                    ? (jobStatus === 'running' ? 'attacking…' : 'none found')
+                    : found.map((f, i) => <div key={i}>{f}</div>)}
+                </div>
+              </div>
+            </div>
+          )}
+        </>}
       </Card>
     </div>
   )

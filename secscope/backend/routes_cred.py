@@ -31,13 +31,12 @@ def _build_cmd(b):
     target = re.sub(r"^\w+://", "", target).strip("/")
 
     cmd = ["hydra"]
-    # username(s)
+    # username(s) — a single -l username wins, else a -L list (default: top-usernames-shortlist.txt)
     if b.get("username"):
         cmd += ["-l", str(b["username"])]
-    elif b.get("userlist"):
-        cmd += ["-L", str(b["userlist"])]
     else:
-        raise ValueError("username or userlist required")
+        userlist = b.get("userlist") or config.COMMON_USERNAMES
+        cmd += ["-L", str(userlist)]
     # password(s) — default to the class common_passwords.txt
     if b.get("password"):
         cmd += ["-p", str(b["password"])]
@@ -86,6 +85,10 @@ def register(app):
         if not b.get("authorized"):
             L.log("warn", f"Refused hydra run against {b.get('target')}: authorization not confirmed")
             return jsonify(error="hydra execution requires authorized=true (confirm you are permitted to attack this target)."), 400
+        existing = jobs.running_of("hydra")
+        if existing:
+            return jsonify(already_running=True, job_id=existing["id"],
+                           command_str=existing["command_str"], target=existing["target"]), 200
         try:
             cmd, target, outfile = _build_cmd(b)
         except ValueError as e:
@@ -99,6 +102,10 @@ def register(app):
         b = request.get_json(force=True, silent=True) or {}
         if not b.get("authorized"):
             return jsonify(error="resume requires authorized=true."), 400
+        existing = jobs.running_of("hydra")
+        if existing:
+            return jsonify(already_running=True, job_id=existing["id"],
+                           command_str=existing["command_str"], target=existing["target"]), 200
         if not os.path.isfile(config.HYDRA_RESTORE):
             return jsonify(error=f"no restore file at {config.HYDRA_RESTORE}"), 404
         cmd = ["hydra", "-R"]

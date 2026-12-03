@@ -10,6 +10,16 @@ def register(app):
     def list_jobs():
         return jsonify(jobs=jobs.list_jobs())
 
+    @app.get("/api/jobs/current/<kind>")
+    def current_job(kind):
+        """The single running job of this kind, if any (for a tab to reattach to)."""
+        return jsonify(job=jobs.running_of(kind))
+
+    @app.get("/api/jobs/latest/<kind>")
+    def latest_job(kind):
+        """The most recent job of this kind (any status), so a tab can show finished results."""
+        return jsonify(job=jobs.latest_of(kind))
+
     @app.get("/api/jobs/<int:job_id>")
     def job_status(job_id):
         row = jobs.status(job_id)

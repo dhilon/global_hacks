@@ -1,4 +1,4 @@
-"""Process/job manager for long-lived tools (hydra, collector, listener, ngrok).
+"""Process/job manager for long-lived tools (hydra, collector, ngrok).
 
 Long-lived processes must not live inside a Flask request, so they are launched
 in their own process group (start_new_session=True) and tracked in the `jobs`
@@ -134,6 +134,29 @@ def find_running(kind):
             return r
         db.update("jobs", r["id"], status="exited", ended_at=db.now())
     return None
+
+
+def running_of(kind):
+    """find_running + a derived command_str, for tabs reattaching to an ongoing job."""
+    import json
+    row = find_running(kind)
+    if row:
+        row["command_str"] = " ".join(json.loads(row["cmd_json"] or "[]"))
+    return row
+
+
+def latest_of(kind):
+    """The most recent job of a kind, any status (so a tab can show finished results too)."""
+    import json
+    rows = db.query("SELECT * FROM jobs WHERE kind=? ORDER BY id DESC LIMIT 1", (kind,))
+    if not rows:
+        return None
+    row = rows[0]
+    if row["status"] == "running" and not _pid_alive(row["pid"]):
+        db.update("jobs", row["id"], status="exited", ended_at=db.now())
+        row["status"] = "exited"
+    row["command_str"] = " ".join(json.loads(row["cmd_json"] or "[]"))
+    return row
 
 
 def reap():

@@ -87,6 +87,21 @@ textarea.in { resize: vertical; min-height: 64px; }
 }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
+/* result boxes (crypto/hash lab output) */
+.resboxes { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.resbox { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.resbox-head { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; background: rgba(255,255,255,0.02); border-bottom: 1px solid var(--border); }
+.resbox-label { font-size: 11px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; color: var(--accent); }
+.resbox-val { padding: 9px 11px; font-size: 12.5px; white-space: pre-wrap; word-break: break-all; color: var(--text); }
+.resbox-val.mono { font-family: var(--mono); color: var(--accent); }
+.resbox-nest { padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.resbox-nest .resbox { background: var(--bg); }
+.resbox-nest .resbox-label { color: var(--muted); }
+.copybtn { background: var(--panel); border: 1px solid var(--border); color: var(--muted);
+  font-size: 10px; padding: 3px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.copybtn:hover { color: var(--accent); border-color: var(--accent); }
+
 /* scanner */
 .scorecard { display: flex; align-items: center; gap: 24px; }
 .dial { width: 110px; height: 110px; border-radius: 50%; display: flex; flex-direction: column;
@@ -125,7 +140,7 @@ textarea.in { resize: vertical; min-height: 64px; }
 .lv-info { color: var(--accent); } .lv-debug { color: var(--muted); }
 .lv-warn { color: var(--warn); } .lv-error { color: var(--err); }
 .lv-hydra { color: #ff8ad8; } .lv-collector { color: var(--ok); }
-.lv-listener { color: #9ad; } .lv-ngrok { color: var(--accent2); } .lv-hashcat { color: #ffd166; }
+.lv-ngrok { color: var(--accent2); } .lv-hashcat { color: #ffd166; }
 
 table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.tbl th, table.tbl td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); }

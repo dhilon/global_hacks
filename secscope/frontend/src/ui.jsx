@@ -20,10 +20,76 @@ export function Field({ label, children }) {
   )
 }
 
+function prettyKey(k) {
+  return String(k).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+}
+
+function CopyBtn({ text }) {
+  const [done, setDone] = useState(false)
+  return (
+    <button className="copybtn" title="Copy to clipboard" onClick={async (e) => {
+      e.preventDefault()
+      try { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200) } catch { /* */ }
+    }}>{done ? '✓ copied' : 'copy'}</button>
+  )
+}
+
+// Render one value as a labeled box; recurse for nested objects/arrays.
+function ResultBox({ label, value }) {
+  if (value === null || value === undefined) {
+    return (
+      <div className="resbox">
+        <div className="resbox-head"><span className="resbox-label">{prettyKey(label)}</span></div>
+        <div className="resbox-val muted">—</div>
+      </div>
+    )
+  }
+  if (typeof value === 'object') {
+    const entries = Array.isArray(value)
+      ? value.map((v, i) => [i, v])
+      : Object.entries(value)
+    return (
+      <div className="resbox">
+        <div className="resbox-head"><span className="resbox-label">{prettyKey(label)}</span></div>
+        <div className="resbox-nest">
+          {entries.length === 0 && <div className="resbox-val muted">(empty)</div>}
+          {entries.map(([k, v]) => <ResultBox key={k} label={Array.isArray(value) ? `#${Number(k) + 1}` : k} value={v} />)}
+        </div>
+      </div>
+    )
+  }
+  const text = String(value)
+  const copyable = typeof value === 'string' && text.length > 3
+  return (
+    <div className="resbox">
+      <div className="resbox-head">
+        <span className="resbox-label">{prettyKey(label)}</span>
+        {copyable && <CopyBtn text={text} />}
+      </div>
+      <div className="resbox-val mono">{text}</div>
+    </div>
+  )
+}
+
 export function Out({ data }) {
   if (data === undefined || data === null) return null
-  const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2)
-  return <pre className="out">{text}</pre>
+  if (typeof data === 'string') {
+    return (
+      <div className="resboxes">
+        <div className="resbox">
+          <div className="resbox-head"><span className="resbox-label">Result</span><CopyBtn text={data} /></div>
+          <div className="resbox-val mono">{data}</div>
+        </div>
+      </div>
+    )
+  }
+  if (typeof data !== 'object') return <div className="resboxes"><div className="resbox"><div className="resbox-val mono">{String(data)}</div></div></div>
+  const entries = Array.isArray(data) ? data.map((v, i) => [i, v]) : Object.entries(data)
+  return (
+    <div className="resboxes">
+      {entries.map(([k, v]) => <ResultBox key={k} label={Array.isArray(data) ? `#${Number(k) + 1}` : k} value={v} />)}
+    </div>
+  )
 }
 
 // A self-contained form that POSTs and shows the result/error.

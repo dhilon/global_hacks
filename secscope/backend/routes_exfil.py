@@ -1,8 +1,8 @@
-"""Exfil Lab: collector/listener (app- or launchd-supervised), ngrok tunnel,
-live loot.log viewer, and the XSS/cookie-exfil payload builder.
+"""Exfil Lab: collector (app- or launchd-supervised), ngrok tunnel, live loot.log
+viewer, and the XSS/cookie-exfil payload builder.
 
-collector.py / listener.py bind 0.0.0.0 (as the class scripts do) so they are
-reachable through an ngrok tunnel. The UI warns when a service is exposed.
+collector.py binds 0.0.0.0 (as the class script does) so it is reachable through
+an ngrok tunnel. The UI warns when a service is exposed.
 """
 import os
 
@@ -15,8 +15,8 @@ import jobs
 import logging_util as L
 import services
 
-SCRIPTS = {"collector": config.COLLECTOR_SCRIPT, "listener": config.LISTENER_SCRIPT}
-PORTS = {"collector": config.COLLECTOR_PORT, "listener": config.LISTENER_PORT}
+SCRIPTS = {"collector": config.COLLECTOR_SCRIPT}
+PORTS = {"collector": config.COLLECTOR_PORT}
 
 
 def _start_app_mode(svc):

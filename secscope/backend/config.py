@@ -40,6 +40,9 @@ LOG_PATH = os.path.join(DATA_DIR, "secscope.log")
 PRIVATE_PEM = os.path.join(CSCI_DIR, "private.pem")
 PUBLIC_PEM = os.path.join(CSCI_DIR, "public.pem")
 COMMON_PASSWORDS = os.path.join(CSCI_DIR, "common_passwords.txt")
+# Default username list for hydra -L (override with COMMON_USERNAMES env).
+COMMON_USERNAMES = os.environ.get("COMMON_USERNAMES") or os.path.expanduser(
+    "~/Downloads/top-usernames-shortlist.txt")
 CAROL_RULE = os.path.join(CSCI_DIR, "carol.rule")
 LOOT_LOG = os.path.join(CSCI_DIR, "loot.log")
 PCAP = os.path.join(CSCI_DIR, "ssh_capture.pcap")
@@ -51,11 +54,9 @@ SAMPLE_HASHES = {
 }
 
 COLLECTOR_SCRIPT = os.path.join(CSCI_DIR, "collector.py")
-LISTENER_SCRIPT = os.path.join(CSCI_DIR, "listener.py")
 
-# Service ports (match the class scripts).
+# Service port (matches the class script).
 COLLECTOR_PORT = 8000
-LISTENER_PORT = 8080
 NGROK_API = "http://127.0.0.1:4040/api/tunnels"
 
 # The venv python that runs long-lived child processes.

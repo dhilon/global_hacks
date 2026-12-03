@@ -34,7 +34,7 @@ an authorized pentest — the mode choice itself is the assertion (there is no s
 | Crypto Lab | `aes_gcm.py`, `rsa.py` + `public.pem`/`private.pem`, `text_bytes_base64.py`, `some_bytes.py`, `key_pair_write.py`, `hmac_sha256.py`, `sha-256-digest.py`, `send_message.py`/`receive_message.py` |
 | Hash / Password | hash→hashcat-mode identifier; strength vs `common_passwords.txt` + `carol.rule`; the `hashcat_attacks.sh` recipes |
 | Credential Lab | **live** `hydra` (plan / run / stop / resume via `hydra.restore`) — `hydra_brute_force.sh` |
-| Exfil Lab | `collector.py`, `listener.py` (app- or **launchd always-on**), `ngrok.sh` tunnel, live `loot.log` (`pageDOM.sh`), XSS payload builder |
+| Exfil Lab | `collector.py` (app- or **launchd always-on**), `ngrok.sh` tunnel, live `loot.log` (`pageDOM.sh`), XSS payload builder |
 | Recon | upload any `.pcap`/`.pcapng` (or the class `ssh_capture.pcap`); per-conversation stream list; **Follow TCP/UDP Stream** — reassembled raw bytes, ASCII conversation + per-direction hexdumps, like Wireshark |
 | Jobs | every long-lived process the app launched (PID, status, stop, live logs) |
 | History | all past scans / tool runs / jobs, reloadable |
@@ -77,11 +77,11 @@ python3 -m venv .venv
 
 ---
 
-## Always-on listeners (macOS)
+## Always-on collector (macOS)
 
 In the Exfil Lab, set a service's supervision to **launchd** and Install. The app writes a
 LaunchAgent to `~/Library/LaunchAgents/edu.csci3403.<svc>.plist` with `KeepAlive` + `RunAtLoad`, so
-the collector/listener restart on crash, at login, and after reboot — independent of Flask. Use
+the collector restarts on crash, at login, and after reboot — independent of Flask. Use
 **Uninstall** to `bootout` and remove it. The lighter **app** mode runs it as a managed child that
 stops when the Mac powers off. (launchd mode is macOS-only; elsewhere use app mode.)
 

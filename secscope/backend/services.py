@@ -1,7 +1,7 @@
 """macOS launchd supervision for the always-on exfil services.
 
-Renders a LaunchAgent plist with KeepAlive + RunAtLoad so the collector/listener
-restart on crash, at login, and after reboot — independent of Flask. On non-mac
+Renders a LaunchAgent plist with KeepAlive + RunAtLoad so the collector
+restarts on crash, at login, and after reboot — independent of Flask. On non-mac
 platforms these functions report unsupported and the caller falls back to the
 job-manager ('app') supervision mode.
 """
@@ -17,7 +17,6 @@ LAUNCH_AGENTS = os.path.expanduser("~/Library/LaunchAgents")
 # svc name -> (script path, port)
 SERVICES = {
     "collector": (config.COLLECTOR_SCRIPT, config.COLLECTOR_PORT),
-    "listener": (config.LISTENER_SCRIPT, config.LISTENER_PORT),
 }
 
 
