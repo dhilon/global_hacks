@@ -22,24 +22,16 @@ const TABS = [
 
 export default function App() {
   const [tab, setTab] = useState('scanner')
-  const [url, setUrl] = useState('')
-  const [mode, setMode] = useState('passive')
-  const [runSignal, setRunSignal] = useState(null)   // {url, mode, authorized}
   const [focusScan, setFocusScan] = useState(null)    // scan id for console filter
   const [focusJob, setFocusJob] = useState(null)      // job id for console filter
+  const [incomingCapture, setIncomingCapture] = useState(null)  // {id, ts} for Recon
 
-  // Choosing "Active" IS the authorization assertion — there is no separate checkbox.
-  const triggerScan = useCallback(() => {
-    if (!url.trim()) return
-    setTab('scanner')
-    setRunSignal({ url: url.trim(), mode, authorized: mode === 'active', ts: Date.now() })
-  }, [url, mode])
-
-  // let panels jump to a tab and focus the console on a job/scan
+  // let panels jump to a tab and focus the console on a job/scan, or hand Recon a capture
   const nav = useCallback((toTab, opts = {}) => {
     setTab(toTab)
     if (opts.scanId !== undefined) setFocusScan(opts.scanId)
     if (opts.jobId !== undefined) setFocusJob(opts.jobId)
+    if (opts.captureId !== undefined) setIncomingCapture({ id: opts.captureId, ts: Date.now() })
   }, [])
 
   const shared = { nav, setFocusJob, setFocusScan }
@@ -48,25 +40,7 @@ export default function App() {
     <div className="app">
       <div className="topbar">
         <div className="brand">SecScope<span>Dhilon's Website Pentester</span></div>
-        <input type="text" placeholder="target URL  e.g. example.com"
-          value={url} onChange={(e) => setUrl(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && triggerScan()} />
-        <select value={mode} onChange={(e) => setMode(e.target.value)}
-          title={mode === 'active'
-            ? 'Active sends probes to the target — only run it on systems you are authorized to pentest'
-            : 'Passive only reads the normal page response — safe anywhere'}>
-          <option value="passive">Passive — safe, read-only</option>
-          <option value="active">Active — authorized pentest</option>
-        </select>
-        <button className="btn primary" onClick={triggerScan}>Scan</button>
       </div>
-      {mode === 'active' && (
-        <div className="authbar">
-          ⚠ <b>Active mode = authorized pentest.</b> It sends live probes (reflected-XSS marker,
-          sensitive-path requests) to the target. Running it means you confirm you have permission
-          to actively test this site.
-        </div>
-      )}
 
       <div className="tabs">
         {TABS.map((t) => (
@@ -78,12 +52,12 @@ export default function App() {
 
       <div className="body">
         <div className="main">
-          {tab === 'scanner' && <ScannerPanel runSignal={runSignal} {...shared} />}
+          {tab === 'scanner' && <ScannerPanel {...shared} />}
           {tab === 'crypto' && <CryptoPanel {...shared} />}
           {tab === 'hash' && <HashPanel {...shared} />}
           {tab === 'cred' && <CredPanel {...shared} />}
           {tab === 'exfil' && <ExfilPanel {...shared} />}
-          {tab === 'recon' && <ReconPanel {...shared} />}
+          {tab === 'recon' && <ReconPanel {...shared} incomingCapture={incomingCapture} />}
           {tab === 'jobs' && <JobsPanel {...shared} />}
           {tab === 'history' && <HistoryPanel {...shared} />}
         </div>

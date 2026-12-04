@@ -70,7 +70,7 @@ function FollowViewer({ captureId, stream, onClose }) {
   )
 }
 
-export default function ReconPanel() {
+export default function ReconPanel({ incomingCapture }) {
   const [captures, setCaptures] = useState([])
   const [capId, setCapId] = useState('sample')
   const [res, setRes] = useState(null)
@@ -83,6 +83,19 @@ export default function ReconPanel() {
     try { setCaptures((await api('/recon/captures')).captures) } catch { /* */ }
   }, [])
   useEffect(() => { loadCaptures() }, [loadCaptures])
+
+  // A capture handed over from the Scanner's pivot capture: select + analyze it.
+  useEffect(() => {
+    if (!incomingCapture?.id) return
+    setCapId(incomingCapture.id)
+    loadCaptures()
+    ;(async () => {
+      setErr(null); setStream(null); setBusy(true)
+      try { setRes((await api('/recon/pcap', { capture_id: incomingCapture.id })).result) }
+      catch (e) { setErr(e.message); setRes(null) }
+      finally { setBusy(false) }
+    })()
+  }, [incomingCapture, loadCaptures])
 
   const analyze = async (id = capId) => {
     setErr(null); setStream(null); setBusy(true)

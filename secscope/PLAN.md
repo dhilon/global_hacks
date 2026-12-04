@@ -156,6 +156,198 @@ scan; Jobs shows and stops a running job.
 (Phase 1 gates everything; 2 and 3 are independent; 4 gates 5 and 6; frontend last.)
 
 ## Post-build amendments (keep this updated as scope changes)
+- **2026-12-03 — Active scan runs a local-network ping sweep (host discovery).** In active
+  (authorized) mode the scan now auto-detects this machine's non-loopback IPv4 /24s
+  (`_local_subnets` via ifconfig/ip) and concurrently ping-sweeps x.y.z.1-254 on each
+  (`_ping_sweep`, 64 workers, platform-aware ping timeout: macOS `-t 1`, Linux `-W 1`), reverse-DNS
+  resolving responders. Equivalent to the `for i in {1..254}; do ping -c1 -W1 ...; done` sweep but
+  across every local subnet. Results go to `summary.network_scan {subnets, hosts}`, an info
+  finding (tool_ref recon), and a new "Local network hosts" table in the Scanner panel. Only runs
+  active+authorized. Verified against the live LAN. Touched: `backend/scanner.py`,
+  `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Ping sweep: private-only + mask-aware interface selection.** `_local_subnets` now
+  parses the CIDR prefix length (ifconfig hex/dotted netmask or `ip addr` /NN), sweeps only RFC1918
+  private subnets (`_is_private`), and explicitly skips public interfaces (so a box with a public IP
+  like a DO droplet's 165.227.x/32 never has its public /24 scanned) and /31–/32 point-to-point
+  addresses. Sweep stays bounded to each interface's local /24 so a /16 isn't 65k pings. Added
+  `_is_private`/`_mask_to_prefix`. Touched: `backend/scanner.py`.
+- **2026-12-03 — Postgres probe when the clicked port is PostgreSQL.** New `POST /api/recon/pg-probe`
+  bridges the jump host with an ephemeral forward (factored `_bridge_forward`, reused by ssh-exec
+  logic) to `<ip>:5432`, then runs a fixed set of **read-only** enumeration queries via a local
+  `psql` (`_psql_path` finds it / hints `brew install libpq`): version, current/session user + db,
+  bound address, `pg_roles` (super/createrole/createdb/login), databases, extensions,
+  `pg_foreign_server` (FDW = possible further hops), and `pg_stat_activity` client_addrs. Jump pw via
+  SSHPASS env, DB pw via PGPASSWORD env — neither in argv/logs/DB; forward torn down in `finally`.
+  TunnelBuilder shows a "PostgreSQL" probe block only for service postgresql/port 5432, rendered by a
+  new `PgResults` component. Discovery only — no write/privesc queries. Touched:
+  `backend/routes_recon.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — pg-probe runs psql ON THE JUMP HOST (no local client needed).** The backend had no
+  psql/libpq and no Python pg driver, so rewrote pg-probe to `sshpass -e ssh <jump> sh -s` with the
+  psql script fed on ssh stdin (heredoc): DB password lives only in the encrypted channel + the
+  remote psql env (PGPASSWORD) — never in any local/remote argv or logs; jump pw via SSHPASS env.
+  Output parsed by `@@section` markers; clear errors for psql-missing / auth-failed / connect-refused
+  on the jump side. Dropped the now-unused `_psql_path` and `_bridge_forward` helpers. Touched:
+  `backend/routes_recon.py`.
+- **2026-12-03 — Local ping sweep scoped to eth1 (the internal leg).** With several private
+  interfaces on the box the active-scan ping sweep was hitting ~1000 addresses across all of them.
+  `parse_subnets_from_text` now tags each subnet with its interface name (handles both `ip addr`
+  `N: ethX@if..:` and ifconfig/macOS `enX:` headers), and `_local_subnets` prefers the `eth1` subnet
+  only (constant `_SWEEP_IFACE`), falling back to all private subnets when there's no eth1 (e.g. on a
+  Mac, en0). Pivot auto-detect still returns every private subnet. Touched: `backend/scanner.py`.
+- **2026-12-03 — Pivot nmap is OOM-safe (two-phase discovery → service scan).** A single heavy
+  `-sV` across whole /24s was getting OOM-killed on the jump host ("1384 Killed nmap..."). Reworked the
+  remote command: phase 1 is light host discovery (`nmap -sn -n -PE -PS22,23,80,443,3389,5432,8000,8080`)
+  piped through awk to the live hosts; phase 2 runs `-sV --top-ports 100` only on those, with
+  `--max-hostgroup 16` to cap peak memory. Added clear errors for no-live-hosts (exit 7) and
+  OOM/killed. Touched: `backend/routes_recon.py`.
+- **2026-12-03 — Reverted pivot auto-detect; back to a typed internal target.** The jump-host
+  interface auto-detection (Detect button + blank=auto-detect) kept timing out and was removed:
+  dropped `/api/recon/pivot-ifaces`, `_detect_jump_subnets`, the Detect UI, detect state and the
+  auto-detected pill. `pivot-nmap` again defaults the targets field to `172.24.2.0/24` (still accepts
+  several space/comma-separated targets, still two-phase OOM-safe). `scanner.parse_subnets_from_text`
+  stays (used by the local eth1-scoped ping sweep). Touched: `backend/routes_recon.py`,
+  `panels/ScannerPanel.jsx`. Supersedes the auto-detect entry below.
+- **2026-12-03 — Pivot scan auto-detects the correct internal targets from the jump host.**
+  Interface detection timeout raised 20s→60s (ConnectTimeout 10s→20s) and pubkey/GSSAPI auth
+  disabled so the password login isn't delayed, fixing "interface detection timed out".
+ The
+  pivot scan no longer hard-codes 172.24.2.0/24. Factored `scanner.parse_subnets_from_text()` (mask-
+  aware RFC1918 parser, skips loopback/public/p2p, bounds >/24 to the local /24) out of
+  `_local_subnets`. New `POST /api/recon/pivot-ifaces` reads the jump host's `ip addr`/`ifconfig` over
+  SSH and returns its private subnets as CIDRs; `pivot-nmap` now accepts multiple space/comma targets
+  and, when the field is blank, auto-detects them from those interfaces (response carries `detected` +
+  `target_list`). UI: targets field defaults blank with a "Detect" button; results show an
+  "auto-detected" pill. e.g. eth1 172.18.1.59/16 → 172.18.1.0/24, eth2 /28 kept. Touched:
+  `backend/scanner.py`, `backend/routes_recon.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Pivot packet capture (tcpdump on jump host) → Recon, cross-tab.** New
+  `POST /api/recon/pivot-capture` runs `timeout <dur> tcpdump -i any -s 0 -U -w - host <ip> and port
+  <port>` on the jump host (BPF built from validated ip/port only), streams the pcap back over SSH
+  stdout (binary) into the Recon uploads dir — no file left on the jump host; jump pw via SSHPASS env.
+  Detects tcpdump-missing / no-capture-privileges / empty-capture. Clicking any pivot port now shows a
+  "📡 Capture traffic" block (duration + Capture pcap; flags telnet as plaintext). On success,
+  "Analyze in Recon →" calls `nav('recon', {captureId})`; App threads it as `incomingCapture` and
+  ReconPanel auto-selects + analyzes it (cross-tab). Touched: `backend/routes_recon.py`, `App.jsx`,
+  `panels/ScannerPanel.jsx`, `panels/ReconPanel.jsx`.
+- **2026-12-03 — pg-probe dumps table rows (not roles).** Dropped the roles query/display. Added a
+  phase C that, for every discovered table (across all DBs, up to 100 tables), runs
+  `SELECT row_to_json(_r) FROM "schema"."table" _r LIMIT 200` (row_to_json → no delimiter-collision
+  issues, works on PG 9.6+); identifiers double-quote-escaped, `\echo @@T:` markers delimit tables.
+  Response adds `table_data` (per-table rows as JSON objects + truncated flag); frontend `DataTable`
+  renders each as a real table (union of keys as columns). So e.g. `public.users` shows its actual
+  rows. Touched: `backend/routes_recon.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — pg-probe lists tables across ALL databases (\dt everywhere).** First attempt listed
+  only the connected DB's tables (empty when `users` lived in another DB). Rewrote as two phases: a
+  `run_remote(db, script)` helper runs phase A (general enum) then phase B iterates every non-template
+  database with `\c <db>` and a `pg_tables` query tagged with `current_database()`, so rows are
+  attributed to their real DB even if a `\c` is denied (deduped). Response adds `tables_by_db`;
+  `PgResults` renders a schema/table/owner table grouped per database with a total count. Touched:
+  `backend/routes_recon.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Second-hop SSH to a device when the clicked port is SSH.** New
+  `POST /api/recon/ssh-exec` bridges the jump host with an ephemeral local forward to `<ip>:<port>`
+  (jump password via SSHPASS env), then runs a command on the device as `<username>` over that
+  forward (device password via SSHPASS env on its own process) — two single-password hops, neither
+  password in argv/logs/DB; forward is torn down in `finally`. Returns rc/stdout/stderr + a
+  ready-to-paste `ssh -J` interactive one-liner. The TunnelBuilder now detects SSH (service ssh or
+  port 22) and shows an "SSH login" block (device username/password/command → Connect & run) only
+  then. Guards: `_USER_RE`, IPv4, port, both passwords. Touched: `backend/routes_recon.py`,
+  `panels/ScannerPanel.jsx`.
+- **2026-12-03 — (Reverted) Screenshot-a-tunnel feature.** Added then rolled back a
+  `POST /api/recon/screenshot` headless-Chrome preview per user request; removed the endpoint,
+  `_chrome_path`/`_PATH_RE`, the base64/tempfile/time imports, and the "Screenshot" button/image in
+  the tunnel rows. Net: no change. Touched: `backend/routes_recon.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Moved scan controls into the Scanner tab; pivot scan now lives there too.** The
+  target URL input, Passive/Active mode select, Scan button and the active-mode warning moved out of
+  the global top bar into a "Target" card at the top of the Scanner tab (top bar now shows just the
+  brand). ScannerPanel owns url/mode/scan state and calls `/scan` directly (removed the App-level
+  `runSignal`/`triggerScan` plumbing). The SSH pivot scan + tunnel builder (`PivotScan`,
+  `TunnelBuilder`) moved from the Recon tab into the Scanner tab, below the website-scan results;
+  Recon is back to pcap-only. Touched: `App.jsx`, `panels/ScannerPanel.jsx`, `panels/ReconPanel.jsx`.
+- **2026-12-03 — Silence SSH UpdateHostKeys "bad signature" warning on pivots.** Added
+  `-o UpdateHostKeys=no` to the pivot-nmap and pivot-forward ssh commands so OpenSSH's host-key
+  rotation extension (which was emitting `client_global_hostkeys_prove_confirm: server gave bad
+  signature for RSA key 0`) is disabled — common/benign with load-balanced or quirky SSH servers.
+  Touched: `backend/routes_recon.py`.
+- **2026-12-03 — Pivot tunnels persist across tab switches + log visibility.** PivotNmap now
+  reattaches to still-running `ssh-fwd` jobs on mount (and polls `/api/jobs` every 4s, parsing
+  meta_json), so the Active tunnels list survives leaving/returning to the Recon tab. Starting a
+  tunnel calls `setFocusJob(job_id)` and each tunnel row has a "Logs" button that points the live
+  console at that job; `service` is stored in the job meta so reattached tunnels still render their
+  http/https link. `ReconPanel` threads `setFocusJob`. Touched: `backend/routes_recon.py`,
+  `panels/ReconPanel.jsx`.
+- **2026-12-03 — Click a pivot-scan port to open an SSH tunnel (-L / -R).** New
+  `POST /api/recon/pivot-forward` starts `ssh -N -L|-R <bind>:<ip>:<port> <jump>` as a tracked
+  `ssh-fwd` job (password via SSHPASS env; ExitOnForwardFailure + ServerAliveInterval; inputs guarded
+  by `_IPV4_RE`/`_valid_port`). In the Recon pivot results, port rows are now clickable → a
+  TunnelBuilder offering Local (-L, reach at localhost:<port>, http/https link) and Remote (-R, with
+  a side-resolution caveat). Active tunnels list with Stop (→ /jobs/<id>/stop) and an "open in Jobs"
+  link; `ReconPanel` now threads `nav`. Touched: `backend/routes_recon.py`, `panels/ReconPanel.jsx`.
+- **2026-12-03 — SSH pivot nmap (run nmap from inside a jump host).** New
+  `POST /api/recon/pivot-nmap` SSHes into a jump host and runs `nmap -sV --top-ports 100 -T4 -oX -`
+  over an internal range reachable only from there (e.g. labs.csci3403.com → 172.24.2.0/24). Uses
+  `sshpass -e` with the password in the `SSHPASS` env var — never in argv, logs, or DB. Inputs are
+  charset-guarded (`_SSH_TARGET_RE`, `_NMAP_TARGET_RE`) to prevent shell injection in the remote
+  command; synchronous (360s timeout) with clean stdout XML parsed by the refactored shared
+  `scanner.parse_nmap_xml`. Surfaces SSH-auth / nmap-missing errors clearly. New "SSH pivot scan"
+  card in the Recon tab (prefilled dhpr4013@labs.csci3403.com / 172.24.2.0/24) showing per-host
+  ports/services. Refactored `_nmap_services` onto the shared parser. Touched: `backend/scanner.py`,
+  `backend/routes_recon.py`, `panels/ReconPanel.jsx`.
+- **2026-12-03 — Active scan runs nmap -sV on discovered hosts (ports + services).** After the
+  ping sweep, `_nmap_services` runs `nmap -sV --top-ports 100 -T4 --host-timeout 60s -oX -` over the
+  live hosts, parses the XML for open ports → {port, proto, service, product, version}, logs each to
+  the console, stores them in `summary.network_scan.services`, and adds a port-scan finding. New
+  "Open ports & services" table per host in the Scanner panel. Degrades gracefully if nmap isn't on
+  PATH (warns, skips) — needs `brew install nmap`. Verified XML parsing; nmap not installed on the
+  dev box. Touched: `backend/scanner.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Sweep uses ipaddress for the real host range; logs min/max.** `_local_subnets`
+  now returns normalized CIDRs; `_ping_sweep` builds targets from `ipaddress.ip_network(...).hosts()`
+  (correct usable range for any prefix, e.g. /25 → .1–.126, not a hardcoded 1–254) and logs each
+  subnet's min–max and count (`sweep 172.24.2.0/24: 172.24.2.1 – 172.24.2.254 (254 usable hosts)`).
+  `summary.network_scan.subnets` is now `{cidr, min, max, count}` objects, shown in the panel as
+  `cidr [min–max]` and in the finding evidence. Touched: `backend/scanner.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Provider detection: origin IP owner wins over the CDN edge.** Fixed a Render site
+  behind Cloudflare showing as "Cloudflare". Now `_identify_provider` prefers the resolved IP's owner
+  (RDAP registrant / reverse-DNS PTR) over the HTTP `Server`/edge header, falls back to the raw RDAP
+  org or PTR registrable domain for providers not in `_PROVIDER_SIGNS` (added render/railway/fly/
+  vultr/scaleway), adds a reverse-DNS lookup, and reports the fronting CDN as `fronted_by`. Display
+  shows e.g. "☁ Render (via Cloudflare)" and a ptr line. Verified 216.24.57.1→Render (via Cloudflare),
+  example.com→Cloudflare, github.com→GitHub Pages. Touched: `backend/scanner.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Scanner identifies and displays the cloud/hosting provider.** New
+  `_identify_provider()` combines HTTP header fingerprints (`_edge_from_headers`: CF-Ray/cloudflare,
+  x-amz-cf-id, x-azure-ref, Fastly via/x-served-by, Vercel, Netlify, GitHub, Fly.io, Google, Akamai…)
+  for the serving edge/CDN with an RDAP lookup on the IP (`_rdap_network` via rdap.org, 6s timeout)
+  for the hosting network/org, mapped to canonical names (`_PROVIDER_SIGNS`). Added to the summary as
+  `provider {name, edge, hosting, network, org}`; shown as a ☁ pill in the header and a
+  provider/edge/origin/net line in the scorecard. Verified example.com→Cloudflare, github.com→GitHub
+  Pages. Touched: `backend/scanner.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Website scanner resolves and displays the target IP.** `scanner.scan()` now does a
+  `getaddrinfo` on the final hostname after the fetch and adds `host`, `ip` and `ips` (all resolved
+  addresses) to the summary, logging the resolution. The Scanner panel shows the primary IP as a pill
+  in the header subtitle (with `+N` when multiple) and the full `host → ips` line in the scorecard.
+  Touched: `backend/scanner.py`, `panels/ScannerPanel.jsx`.
+- **2026-12-03 — Crypto Lab: auto-seeded keys + explainer + richer box descriptions.** On first load
+  the tab generates one RSA keypair (2048), an AES key+nonce, and a random HMAC key (cached at module
+  scope, reused across tab visits) and prefills the matching boxes so everything round-trips out of
+  the box: AES-Encrypt/Decrypt share the key+nonce, RSA-Encrypt gets the public key / RSA-Decrypt the
+  private, Hybrid-Send the public / Hybrid-Receive the private (added a private_pem field to
+  hybrid-receive), HMAC the random key. Added a "How these fit together" explainer card and expanded
+  every box's sub-description to spell out the connections (which output feeds which box). Verified
+  AES, RSA and hybrid round-trips with the seeded keys. Touched: `panels/CryptoPanel.jsx` (frontend
+  only; uses existing endpoints).
+- **2026-12-03 — Removed the collector supervision (advanced) card from Exfil Lab.** Dropped the
+  launchd/app `ServiceCard` from the UI; the Exfil tab is now Tunnel (one button) + XSS builder +
+  SQLi builder + loot.log. Backend `/api/exfil/collector/*` + launchd endpoints remain for API use.
+  Touched: `panels/ExfilPanel.jsx`.
+- **2026-12-03 — Exfil Lab: more XSS techniques, SQLi builder, one-button collector+tunnel.**
+  XSS payload builder expanded from 3 to 10 techniques (cookie via fetch/img/script/Image, current-page
+  DOM POST, innerHTML→Image, another page's DOM via fetch(path), double-trouble cookie+DOM+self-remove,
+  alert(1) PoC, javascript: href) — all ngrok-safe with the `ngrok-skip-browser-warning` header; the
+  `dom_other_page` kind takes a target path. New SQLi builder (`POST /api/exfil/sqli`): auth-bypass,
+  UNION probe/marked/DB-enum (column-count param), error/boolean/time-blind, stacked (flagged
+  destructive). New combined `POST /api/exfil/launch` (collector app-mode + ngrok in one),
+  `POST /api/exfil/shutdown`, and `GET /api/exfil/status`; the Exfil tab's main control is now one
+  "Start collector + tunnel" button that surfaces the public URL (fed as the payload builder default),
+  with the launchd/app collector supervision kept as an advanced card. Touched:
+  `backend/routes_exfil.py`, `panels/ExfilPanel.jsx`.
 - **2026-12-03 — Fix blank Algorithm box (derive -m/-a from the command).** The result endpoint now
   parses `-m`/`-a` from the stored hashcat argv (`_flag_from_cmd`) instead of relying on job meta, so
   jobs created before the meta field (or reattached-to) report their algorithm correctly (e.g. a

@@ -1,77 +1,46 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { api } from '../api'
-import { Card, Field } from '../ui'
+import { Card, Field, Out } from '../ui'
 
-function ServiceCard({ svc, title, desc, setFocusJob }) {
-  const [state, setState] = useState(null)
-  const [supervised, setSupervised] = useState('app')
+// --- one button: collector + ngrok tunnel -----------------------------------
+function Tunnel({ onUrl, setFocusJob }) {
+  const [status, setStatus] = useState(null)
+  const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
 
   const refresh = useCallback(async () => {
-    try { setState(await api(`/exfil/${svc}/state`)) } catch (e) { setErr(e.message) }
-  }, [svc])
+    try { const s = await api('/exfil/status'); setStatus(s); onUrl(s.public_url || '') } catch (e) { setErr(e.message) }
+  }, [onUrl])
+  useEffect(() => { refresh(); const id = setInterval(refresh, 4000); return () => clearInterval(id) }, [refresh])
 
-  useEffect(() => { refresh(); const id = setInterval(refresh, 3000); return () => clearInterval(id) }, [refresh])
-
-  const start = async () => {
-    setErr(null)
+  const launch = async () => {
+    setBusy(true); setErr(null)
     try {
-      // launchd install asserts authorization; app mode is local-only
-      const res = await api(`/exfil/${svc}/start`, { supervised, authorized: supervised === 'launchd' })
-      if (res.job_id) setFocusJob(res.job_id)
+      const res = await api('/exfil/launch', {})
+      if (res.collector?.job_id) setFocusJob(res.collector.job_id)
+      onUrl(res.public_url || '')
       refresh()
-    } catch (e) { setErr(e.message) }
+    } catch (e) { setErr(e.message) } finally { setBusy(false) }
   }
-  const stop = async () => { setErr(null); try { await api(`/exfil/${svc}/stop`, { supervised }); refresh() } catch (e) { setErr(e.message) } }
+  const shutdown = async () => { setBusy(true); try { await api('/exfil/shutdown', {}); refresh() } finally { setBusy(false) } }
 
-  const appRunning = state?.app
-  const ld = state?.launchd || {}
-
+  const up = status?.collector && status?.ngrok
   return (
-    <Card title={title} sub={desc}>
+    <Card title="Collector + public tunnel" sub="one button: starts collector.py and an ngrok tunnel to it">
+      <div className="warnbox">A tunnel makes your collector reachable from the internet. Use only for
+        authorized lab exercises, and stop it when done.</div>
       <div className="row" style={{ marginBottom: 8 }}>
-        <span className={`pill ${appRunning ? 'running' : 'stopped'}`}>app: {appRunning ? `pid ${appRunning.pid}` : 'stopped'}</span>
-        <span className={`pill ${ld.running ? 'running' : 'stopped'}`}>
-          launchd: {ld.supported === false ? 'n/a' : ld.installed ? (ld.running ? `running pid ${ld.pid || '?'}` : 'installed') : 'not installed'}
-        </span>
-        <span className="pill">port {state?.port}</span>
+        <span className={`pill ${status?.collector ? 'running' : 'stopped'}`}>collector {status?.collector ? `pid ${status.collector.pid}` : 'off'}</span>
+        <span className={`pill ${status?.ngrok ? 'running' : 'stopped'}`}>tunnel {status?.ngrok ? 'up' : 'off'}</span>
       </div>
-      <Field label="Supervision">
-        <select className="in" value={supervised} onChange={(e) => setSupervised(e.target.value)}>
-          <option value="app">app (stops with the Mac)</option>
-          <option value="launchd">launchd (always-on: restarts on crash, login, reboot)</option>
-        </select>
-      </Field>
-      {supervised === 'launchd' && (
-        <div className="warnbox">Installing an always-on service binds 0.0.0.0 permanently and
-          survives reboot. Clicking <b>Install &amp; start</b> confirms this is authorized use.</div>
-      )}
       <div className="row">
-        <button className="btn primary" onClick={start}>
-          {supervised === 'launchd' ? 'Install & start' : 'Start'}
-        </button>
-        <button className="btn danger" onClick={stop}>{supervised === 'launchd' ? 'Uninstall' : 'Stop'}</button>
+        <button className="btn primary" onClick={launch} disabled={busy}>{busy ? '…' : 'Start collector + tunnel'}</button>
+        {up && <button className="btn danger" onClick={shutdown} disabled={busy}>Stop both</button>}
       </div>
       {err && <div className="out" style={{ color: 'var(--err)' }}>{err}</div>}
-    </Card>
-  )
-}
-
-function Ngrok() {
-  const [res, setRes] = useState(null)
-  const [port, setPort] = useState(8000)
-  const [busy, setBusy] = useState(false)
-  const start = async () => { setBusy(true); try { setRes(await api('/exfil/ngrok/start', { port: Number(port) })) } finally { setBusy(false) } }
-  const stop = async () => { await api('/exfil/ngrok/stop', {}); setRes(null) }
-  return (
-    <Card title="ngrok tunnel" sub="ngrok.sh — expose the local collector to the internet">
-      <div className="warnbox">A tunnel makes a port on this machine reachable from anywhere. Use only for authorized lab exercises.</div>
-      <Field label="Local port"><input className="in" type="number" value={port} onChange={(e) => setPort(e.target.value)} /></Field>
-      <div className="row">
-        <button className="btn primary" onClick={start} disabled={busy}>Start tunnel</button>
-        <button className="btn danger" onClick={stop}>Stop</button>
-      </div>
-      {res && <pre className="out">public_url: {res.public_url || '(starting — refresh)'}{'\n'}job #{res.job_id} → port {res.port}</pre>}
+      {status?.public_url
+        ? <Out data={{ public_url: status.public_url }} />
+        : status?.ngrok && <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>tunnel starting — public URL appears shortly…</div>}
     </Card>
   )
 }
@@ -87,36 +56,95 @@ function Loot() {
   )
 }
 
-function Payload() {
-  const [v, setV] = useState({ collector_url: '', kind: 'img' })
+const XSS_KINDS = [
+  { value: 'cookie_fetch', label: 'Cookie → fetch /c  (ngrok-safe)' },
+  { value: 'cookie_img', label: 'Cookie → img src=x' },
+  { value: 'cookie_script', label: 'Cookie → fetch (script tag)' },
+  { value: 'cookie_image_obj', label: 'Cookie → new Image()' },
+  { value: 'dom_current', label: 'Current page DOM → POST /p' },
+  { value: 'dom_innerhtml', label: 'Current page innerHTML → Image' },
+  { value: 'dom_other_page', label: "Another page's DOM (fetch a path)" },
+  { value: 'double_trouble', label: 'Double trouble: cookie + DOM, self-remove' },
+  { value: 'alert', label: 'PoC — alert(1) (no exfil)' },
+  { value: 'js_href', label: 'javascript: href onclick' },
+]
+
+function XssBuilder({ publicUrl }) {
+  const [v, setV] = useState({ collector_url: '', kind: 'cookie_fetch', page: '/account' })
   const [out, setOut] = useState(null)
-  const build = async () => { setOut(await api('/exfil/payload', { collector_url: v.collector_url || undefined, kind: v.kind })) }
+  const base = v.collector_url || publicUrl || ''
+  const build = async () => {
+    setOut(await api('/exfil/payload', {
+      collector_url: base || undefined, kind: v.kind, page: v.page,
+    }))
+  }
   return (
-    <Card title="XSS payload builder" sub="collector.py cookie-exfil snippet">
+    <Card title="XSS payload builder" sub="injection strings for the snackoverflow lab — pick a technique">
       <div className="grid2">
-        <Field label="Collector URL (blank = localhost:8000)"><input className="in" value={v.collector_url} onChange={(e) => setV({ ...v, collector_url: e.target.value })} placeholder="https://xxxx.ngrok.app" /></Field>
-        <Field label="Technique"><select className="in" value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value })}>
-          <option value="img">img onerror</option><option value="fetch">fetch()</option><option value="image">new Image()</option>
-        </select></Field>
+        <Field label="Collector URL (blank = tunnel URL or localhost:8000)">
+          <input className="in" value={v.collector_url} onChange={(e) => setV({ ...v, collector_url: e.target.value })}
+            placeholder={publicUrl || 'https://xxxx.ngrok-free.dev'} />
+        </Field>
+        <Field label="Technique">
+          <select className="in" value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value })}>
+            {XSS_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+          </select>
+        </Field>
+        {v.kind === 'dom_other_page' && (
+          <Field label="Target page path to steal"><input className="in" value={v.page} onChange={(e) => setV({ ...v, page: e.target.value })} placeholder="/account" /></Field>
+        )}
       </div>
       <div className="row"><button className="btn primary" onClick={build}>Build payload</button></div>
-      {out && <pre className="out">{out.payload}</pre>}
+      {out && <Out data={out.payload} />}
+    </Card>
+  )
+}
+
+const SQLI_KINDS = [
+  { value: 'auth_bypass', label: 'Authentication bypass' },
+  { value: 'union_probe', label: 'UNION column count probe (ORDER BY / NULLs)' },
+  { value: 'union_marked', label: 'UNION with marked columns' },
+  { value: 'union_db', label: 'UNION DB enumeration (version, tables)' },
+  { value: 'error_based', label: 'Error-based extraction' },
+  { value: 'boolean_blind', label: 'Boolean-based blind' },
+  { value: 'time_blind', label: 'Time-based blind' },
+  { value: 'stacked', label: 'Stacked queries (⚠ destructive)' },
+]
+
+function SqliBuilder() {
+  const [v, setV] = useState({ kind: 'auth_bypass', columns: 3 })
+  const [out, setOut] = useState(null)
+  const usesCols = v.kind.startsWith('union')
+  const build = async () => { setOut(await api('/exfil/sqli', { kind: v.kind, columns: Number(v.columns) })) }
+  return (
+    <Card title="SQL injection payload builder" sub="classic SQLi test strings — authorized testing only">
+      <div className="grid2">
+        <Field label="Category">
+          <select className="in" value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value })}>
+            {SQLI_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+          </select>
+        </Field>
+        {usesCols && <Field label="Column count"><input className="in" type="number" min="1" max="20" value={v.columns} onChange={(e) => setV({ ...v, columns: e.target.value })} /></Field>}
+      </div>
+      {v.kind === 'stacked' && <div className="warnbox">Stacked queries can modify or drop data. Only run against a target you own/are authorized to test.</div>}
+      <div className="row"><button className="btn primary" onClick={build}>Build payloads</button></div>
+      {out && <Out data={out.payloads} />}
     </Card>
   )
 }
 
 export default function ExfilPanel({ setFocusJob }) {
+  const [publicUrl, setPublicUrl] = useState('')
   return (
     <div>
       <h2 className="pt">Exfil Lab</h2>
-      <p className="ptsub">Run the XSS exfil collector (app-managed or launchd always-on), expose it
-        with ngrok, watch loot.log live, and build payloads.</p>
-      <div className="grid2">
-        <ServiceCard svc="collector" title="XSS exfil collector" desc="collector.py :8000 — logs hits to loot.log, returns a 1×1 gif" setFocusJob={setFocusJob} />
-      </div>
-      <Ngrok />
+      <p className="ptsub">Start the collector and a public tunnel with one button, build XSS and SQLi
+        payloads, and watch loot.log as captures land.</p>
+
+      <Tunnel onUrl={setPublicUrl} setFocusJob={setFocusJob} />
+      <XssBuilder publicUrl={publicUrl} />
+      <SqliBuilder />
       <Loot />
-      <Payload />
     </div>
   )
 }

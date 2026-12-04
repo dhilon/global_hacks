@@ -82,6 +82,335 @@ def _normalize(url):
     return url
 
 
+# canonical provider name <- substring found in RDAP org / network names
+_PROVIDER_SIGNS = [
+    ("cloudflare", "Cloudflare"), ("amazon", "Amazon Web Services"), ("aws", "Amazon Web Services"),
+    ("google", "Google Cloud"), ("microsoft", "Microsoft Azure"), ("azure", "Microsoft Azure"),
+    ("fastly", "Fastly"), ("akamai", "Akamai"), ("digitalocean", "DigitalOcean"),
+    ("linode", "Linode (Akamai)"), ("ovh", "OVH"), ("hetzner", "Hetzner"),
+    ("oracle", "Oracle Cloud"), ("vercel", "Vercel"), ("netlify", "Netlify"),
+    ("github", "GitHub Pages"), ("fastly", "Fastly"), ("alibaba", "Alibaba Cloud"),
+    ("tencent", "Tencent Cloud"), ("heroku", "Heroku"), ("digital ocean", "DigitalOcean"),
+    ("render", "Render"), ("railway", "Railway"), ("fly.io", "Fly.io"), ("vultr", "Vultr"),
+    ("scaleway", "Scaleway"), ("cloudflare", "Cloudflare"),
+]
+
+# HTTP response fingerprints -> the serving edge/CDN (checked before RDAP)
+def _edge_from_headers(headers):
+    h = headers
+    server = (h.get("server") or "").lower()
+    if "cf-ray" in h or "cloudflare" in server:
+        return "Cloudflare"
+    if "x-amz-cf-id" in h or "x-amz-cf-pop" in h:
+        return "Amazon CloudFront"
+    if server.startswith("amazons3") or "x-amz-request-id" in h or "x-amz-id-2" in h:
+        return "Amazon Web Services (S3)"
+    if "x-azure-ref" in h or "x-msedge-ref" in h:
+        return "Microsoft Azure"
+    if "fastly" in (h.get("x-served-by") or "") or "fastly" in (h.get("via") or "").lower() or "x-fastly-request-id" in h:
+        return "Fastly"
+    if "x-vercel-id" in h or "vercel" in server:
+        return "Vercel"
+    if "x-nf-request-id" in h:
+        return "Netlify"
+    if "x-github-request-id" in h:
+        return "GitHub Pages"
+    if "fly-request-id" in h:
+        return "Fly.io"
+    if "x-goog-" in " ".join(h.keys()) or server in ("gws", "gse", "esf"):
+        return "Google Cloud"
+    if "akamai" in server or "x-akamai-transformed" in h:
+        return "Akamai"
+    return None
+
+
+def _canonical(*texts):
+    blob = " ".join(t for t in texts if t).lower()
+    for sign, name in _PROVIDER_SIGNS:
+        if sign in blob:
+            return name
+    return None
+
+
+def _rdap_network(ip, log=None):
+    """RDAP lookup on an IP -> (network_name, org_name). Best-effort, short timeout."""
+    try:
+        r = requests.get(f"https://rdap.org/ip/{ip}", timeout=6,
+                         headers={"Accept": "application/rdap+json"})
+        if not r.ok:
+            return None, None
+        d = r.json()
+        net_name = d.get("name")
+        org = None
+        for ent in d.get("entities", []) or []:
+            roles = ent.get("roles", []) or []
+            vcard = ent.get("vcardArray")
+            fn = None
+            if isinstance(vcard, list) and len(vcard) > 1:
+                for item in vcard[1]:
+                    if isinstance(item, list) and item and item[0] == "fn":
+                        fn = item[-1]
+                        break
+            if fn and ("registrant" in roles or "administrative" in roles or org is None):
+                org = fn
+                if "registrant" in roles:
+                    break
+        if log:
+            log.info(f"RDAP {ip}: net={net_name} org={org}")
+        return net_name, org
+    except Exception as e:
+        if log:
+            log.warn(f"RDAP lookup failed for {ip}: {e}")
+        return None, None
+
+
+def _domain_from_ptr(ptr):
+    """render.com from ip-216-24-57-1.ingress.render.com (best-effort registrable domain)."""
+    if not ptr:
+        return None
+    labels = ptr.rstrip(".").split(".")
+    return ".".join(labels[-2:]) if len(labels) >= 2 else ptr
+
+
+def _is_private(ip):
+    """RFC1918 private IPv4? (10/8, 172.16/12, 192.168/16)"""
+    try:
+        o = [int(x) for x in ip.split(".")]
+    except Exception:
+        return False
+    return (o[0] == 10
+            or (o[0] == 172 and 16 <= o[1] <= 31)
+            or (o[0] == 192 and o[1] == 168))
+
+
+def _mask_to_prefix(mask):
+    """Netmask -> prefix length. Handles 0xffffff00 (macOS) and 255.255.255.0."""
+    if not mask:
+        return 24
+    try:
+        if mask.lower().startswith("0x"):
+            return bin(int(mask, 16)).count("1")
+        return sum(bin(int(o)).count("1") for o in mask.split("."))
+    except Exception:
+        return 24
+
+
+_IFACE_HDR_IP = re.compile(r"^\s*\d+:\s+([^:@\s]+)[:@]")          # "3: eth1@if...:"  -> eth1
+_IFACE_HDR_CONF = re.compile(r"^([A-Za-z0-9._-]+):?\s+(?:flags=|Link\b|encap)")  # ifconfig hdr
+_INET_LINE = re.compile(
+    r"inet\s+(?:addr:)?(\d+\.\d+\.\d+\.\d+)(?:/(\d+))?(?:\s+netmask\s+(0x[0-9a-fA-F]+|\d+\.\d+\.\d+\.\d+))?")
+
+
+def parse_subnets_from_text(text, log=None):
+    """Parse `ip addr` / `ifconfig` output into private (RFC1918) interface subnets,
+    as normalized CIDRs, each tagged with its interface name. Works on local OR remote
+    (e.g. jump-host) output. Skips loopback AND public interfaces — we never sweep a
+    subnet we don't own. A net larger than /24 is bounded to the interface's local /24."""
+    import ipaddress
+    subnets = {}
+    cur_iface = None
+    for line in (text or "").splitlines():
+        hm = _IFACE_HDR_IP.match(line) or (_IFACE_HDR_CONF.match(line) if not line[:1].isspace() else None)
+        if hm:
+            cur_iface = hm.group(1)
+            continue
+        m = _INET_LINE.search(line)
+        if not m:
+            continue
+        addr = m.group(1)
+        plen = int(m.group(2)) if m.group(2) else _mask_to_prefix(m.group(3))
+        if addr.startswith("127.") or addr == "0.0.0.0":
+            continue
+        if not _is_private(addr):
+            if log:
+                log.info(f"skip {cur_iface or '?'} {addr}/{plen}: public interface (won't sweep a subnet we don't own)")
+            continue
+        if plen >= 31:  # point-to-point / host route: no local peers
+            if log:
+                log.info(f"skip {cur_iface or '?'} {addr}/{plen}: no local peers")
+            continue
+        # bound a large net (/16 etc.) to the interface's local /24 so we don't ping 65k hosts
+        cidr = f"{addr}/{plen}" if plen >= 24 else f"{addr.rsplit('.', 1)[0]}.0/24"
+        try:
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            continue
+        subnets[str(net)] = {"self": addr, "iface": cur_iface}
+    return [{"cidr": c, "self": v["self"], "iface": v["iface"]} for c, v in subnets.items()]
+
+
+# which interface's subnet the local ping sweep should use (the internal LAN leg)
+_SWEEP_IFACE = "eth1"
+
+
+def _local_subnets(log=None):
+    """Subnet(s) to ping-sweep from THIS host. Prefers the internal leg (eth1) so the
+    sweep hits only the correct LAN instead of every private interface on the box."""
+    import subprocess
+    out = ""
+    try:
+        out = subprocess.run(["ip", "-4", "addr"], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        pass
+    if "inet " not in out:
+        try:
+            out = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=5).stdout
+        except Exception as e:
+            if log:
+                log.warn(f"could not list interfaces: {e}")
+            return []
+    subs = parse_subnets_from_text(out, log)
+    primary = [s for s in subs if s.get("iface") == _SWEEP_IFACE]
+    if primary:
+        if log:
+            log.info(f"ping sweep scoped to {_SWEEP_IFACE} {primary[0]['cidr']} "
+                     f"(skipping {len(subs) - len(primary)} other private subnet(s))")
+        return primary
+    return subs
+
+
+def _ping(host):
+    """One ping, platform-aware timeout. Returns host if alive, else None."""
+    import subprocess
+    import sys
+    # macOS: -t <seconds> timeout; Linux: -W <seconds>
+    flag = ["-t", "1"] if sys.platform == "darwin" else ["-W", "1"]
+    try:
+        r = subprocess.run(["ping", "-c", "1", *flag, host],
+                           capture_output=True, text=True, timeout=3)
+        if r.returncode == 0 and "bytes from" in r.stdout:
+            return host
+    except Exception:
+        pass
+    return None
+
+
+def _ping_sweep(subnets, log=None):
+    """Concurrent ping sweep across each subnet's usable host range (ipaddress).
+    Returns (live_hosts, ranges) where ranges records each subnet's min/max host."""
+    import ipaddress
+    from concurrent.futures import ThreadPoolExecutor
+    targets, ranges = [], []
+    for sn in subnets:
+        net = ipaddress.ip_network(sn["cidr"], strict=False)
+        hosts = list(net.hosts())
+        if not hosts:
+            continue
+        lo, hi = str(hosts[0]), str(hosts[-1])
+        ranges.append({"cidr": str(net), "min": lo, "max": hi, "count": len(hosts)})
+        targets += [str(h) for h in hosts]
+        if log:
+            log.info(f"sweep {net}: {lo} – {hi} ({len(hosts)} usable hosts)")
+    if not targets:
+        return [], ranges
+    if log:
+        log.info(f"ping sweep: {len(ranges)} subnet(s), {len(targets)} hosts total")
+    live = []
+    with ThreadPoolExecutor(max_workers=64) as ex:
+        for host in ex.map(_ping, targets):
+            if host:
+                live.append(host)
+    out = []
+    for h in sorted(live, key=lambda x: tuple(int(o) for o in x.split("."))):
+        name = None
+        try:
+            name = socket.gethostbyaddr(h)[0]
+        except Exception:
+            pass
+        out.append({"ip": h, "hostname": name})
+        if log:
+            log.info(f"  host up: {h}" + (f" ({name})" if name else ""))
+    return out, ranges
+
+
+def parse_nmap_xml(xml_text, log=None):
+    """Parse nmap -oX output -> [{ip, hostname, state, ports:[{port,proto,service,product,version}]}]."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(xml_text)
+    except Exception as e:
+        if log:
+            log.warn(f"nmap XML parse failed: {e}")
+        return []
+    results = []
+    for host in root.findall("host"):
+        st = host.find("status")
+        state = st.get("state") if st is not None else None
+        a = host.find("address[@addrtype='ipv4']")
+        ip = a.get("addr") if a is not None else None
+        hn = host.find("./hostnames/hostname")
+        hostname = hn.get("name") if hn is not None else None
+        ports = []
+        for p in host.findall("./ports/port"):
+            ps = p.find("state")
+            if ps is None or ps.get("state") != "open":
+                continue
+            svc = p.find("service")
+            ports.append({
+                "port": int(p.get("portid")),
+                "proto": p.get("protocol"),
+                "service": svc.get("name") if svc is not None else None,
+                "product": svc.get("product") if svc is not None else None,
+                "version": svc.get("version") if svc is not None else None,
+            })
+        if ip:
+            results.append({"ip": ip, "hostname": hostname, "state": state, "ports": ports})
+    return results
+
+
+def _nmap_services(ips, log=None):
+    """Local nmap -sV scan over the given hosts. Returns [{ip, ports:[...]}] (open ports only)."""
+    import shutil
+    import subprocess
+    if not ips:
+        return []
+    if not shutil.which("nmap"):
+        if log:
+            log.warn("nmap not installed; skipping port/service scan")
+        return []
+    cmd = ["nmap", "-sV", "--top-ports", "100", "-T4", "--host-timeout", "60s", "-oX", "-", *ips]
+    if log:
+        log.info("nmap: " + " ".join(cmd))
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except Exception as e:
+        if log:
+            log.warn(f"nmap failed: {e}")
+        return []
+    out = []
+    for h in parse_nmap_xml(r.stdout, log):
+        if not h["ports"]:
+            continue
+        out.append({"ip": h["ip"], "ports": h["ports"]})
+        if log:
+            for pt in h["ports"]:
+                extra = " ".join(x for x in [pt["product"], pt["version"]] if x)
+                log.info(f"  {h['ip']}:{pt['port']}/{pt['proto']} "
+                         f"{pt['service'] or '?'}" + (f" ({extra})" if extra else ""))
+    return out
+
+
+def _identify_provider(ip, headers, log=None):
+    edge = _edge_from_headers(headers)          # serving edge/CDN, from HTTP headers
+    net_name, org = (_rdap_network(ip, log) if ip else (None, None))
+    ptr = None
+    if ip:
+        try:
+            ptr = socket.gethostbyaddr(ip)[0]
+            if log:
+                log.info(f"PTR {ip}: {ptr}")
+        except Exception:
+            pass
+    # hosting = who actually owns the IP we connected to. Prefer a known name, else
+    # fall back to the RDAP registrant org, else the reverse-DNS registrable domain.
+    hosting = _canonical(org, net_name, ptr) or org or _domain_from_ptr(ptr)
+    # the real host of the resolved IP wins over the CDN edge in the headers.
+    name = hosting or edge or net_name or "Unknown"
+    fronted_by = edge if (edge and edge != hosting) else None
+    return {"name": name, "edge": edge, "hosting": hosting, "fronted_by": fronted_by,
+            "network": net_name, "org": org, "ptr": ptr}
+
+
 def _tls_info(host, port=443, log=None):
     try:
         ctx = ssl.create_default_context()
@@ -136,6 +465,34 @@ def scan(url, mode="passive", authorized=False, log=None):
     body = resp.text or ""
     headers = {k.lower(): v for k, v in resp.headers.items()}
     final = urlparse(resp.url)
+
+    # ---- resolve the target's IP(s) ----
+    host = final.hostname or parsed.hostname
+    ip, all_ips = None, []
+    if host:
+        try:
+            infos = socket.getaddrinfo(host, final.port or (443 if final.scheme == "https" else 80),
+                                       proto=socket.IPPROTO_TCP)
+            seen = set()
+            for fam, _, _, _, sockaddr in infos:
+                addr = sockaddr[0]
+                if addr not in seen:
+                    seen.add(addr)
+                    all_ips.append(addr)
+            ip = all_ips[0] if all_ips else None
+            L("info", f"Resolved {host} -> {', '.join(all_ips) or '(none)'}")
+        except Exception as e:
+            L("warn", f"DNS resolution failed for {host}: {e}")
+    summary["host"] = host
+    summary["ip"] = ip
+    summary["ips"] = all_ips
+
+    # ---- hosting / CDN provider ----
+    provider = _identify_provider(ip, headers, log)
+    summary["provider"] = provider
+    L("info", f"Provider: {provider['name']}"
+      + (f" (fronted by {provider['fronted_by']})" if provider.get("fronted_by") else ""))
+
     L("info", f"HTTP {resp.status_code} {resp.url} ({len(body)} bytes, {dt} ms)")
     for r in resp.history:
         L("debug", f"redirect: {r.status_code} {r.url} -> {r.headers.get('Location')}")
@@ -245,6 +602,29 @@ def scan(url, mode="passive", authorized=False, log=None):
     # ---- active checks ----
     if active:
         _active_checks(sess, resp.url, body, findings, L)
+        # ---- local network host discovery (ping sweep of our own subnets) ----
+        subnets = _local_subnets(log)
+        hosts, ranges = _ping_sweep(subnets, log)
+        summary["network_scan"] = {"subnets": ranges, "hosts": hosts}
+        if hosts:
+            listing = ", ".join(h["ip"] + (f" ({h['hostname']})" if h["hostname"] else "") for h in hosts[:12])
+            findings.append(Finding("info", "network-discovery",
+                                     f"{len(hosts)} live host(s) on local network(s)",
+                                     listing + (" ..." if len(hosts) > 12 else ""),
+                                     evidence="; ".join(f"{r['cidr']} [{r['min']}–{r['max']}]" for r in ranges),
+                                     tool_ref="recon"))
+            # ---- nmap service/version scan on the discovered hosts ----
+            services = _nmap_services([h["ip"] for h in hosts], log)
+            summary["network_scan"]["services"] = services
+            total_ports = sum(len(s["ports"]) for s in services)
+            if total_ports:
+                sample = "; ".join(
+                    f"{s['ip']}: " + ", ".join(f"{p['port']}/{p['service'] or p['proto']}" for p in s["ports"])
+                    for s in services[:6])
+                findings.append(Finding("info", "port-scan",
+                                         f"{total_ports} open port(s) across {len(services)} host(s)",
+                                         sample + (" ..." if len(services) > 6 else ""),
+                                         tool_ref="recon"))
     elif mode == "active" and not authorized:
         L("warn", "Active mode requested but not authorized; ran passive checks only.")
         findings.append(Finding("info", "scope", "Active checks skipped",
